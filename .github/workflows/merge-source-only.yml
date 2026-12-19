@@ -1,0 +1,43 @@
+name: Merge OnePlus 9/9 Pro source (no BakaSU) for module builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "OnePlus source branch (Android 14)"
+        type: string
+        default: "oneplus/sm8350_u_14.0.0_oneplus9"
+
+permissions:
+  contents: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assemble the OnePlus source
+        run: |
+          mkdir -p $HOME/ob && cd $HOME/ob
+          git clone -q --depth=1 -b "${{ inputs.branch }}" https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8350.git mods
+          git clone -q --depth=1 -b "${{ inputs.branch }}" https://github.com/OnePlusOSS/android_kernel_oneplus_sm8350.git ksrc
+          rm -rf mods/.git ksrc/.git
+          rsync -aH mods/ ./ && rm -rf mods
+          mkdir -p kernel/msm-5.4 && rsync -aH ksrc/ kernel/msm-5.4/ && rm -rf ksrc
+          find -L . -name 'Kconfig*' -type f -exec sed -i 's/\r$//' {} +
+
+      - name: Package merged source for RKP module build
+        run: |
+          cd $HOME/ob
+          tar -czf $GITHUB_WORKSPACE/op9pro-merged-source.tar.gz .
+
+      - name: Publish merged source as a release asset
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd $GITHUB_WORKSPACE
+          TAG="merged-source-$(date -u +%Y%m%d-%H%M)"
+          gh release create "$TAG" op9pro-merged-source.tar.gz \
+            --title "Merged OP9 Pro source ($TAG)" \
+            --notes "Stock-merged kernel+vendor tree (no BakaSU), for out-of-tree module builds."
