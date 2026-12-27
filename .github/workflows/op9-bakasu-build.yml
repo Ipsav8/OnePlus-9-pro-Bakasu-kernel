@@ -115,37 +115,33 @@ jobs:
           mkdir -p $HOME/patches
           cd $HOME
           export GIT_TERMINAL_PROMPT=0
-          HT='treewide: Integrate BakaSU with manual hooks'
-          ST='Integrate SuSFS v2.3.0 and BakaSU inline hooks'
-          # "repo ref" pairs, tried in order: the original tree, then copies of the same two commits
-          FOUND=""
-          while read -r REPO REF; do
-            echo "trying $REPO @ $REF"
-            rm -rf "$HOME/susfs-src"
-            git clone -q --depth=200 --filter=blob:none --no-checkout --branch "$REF" "$REPO" "$HOME/susfs-src" || continue
-            cd "$HOME/susfs-src"
-            # use the given hash if present, otherwise find the (rebased) commit by its title
-            H=$(git rev-parse --verify -q "${{ inputs.hooks_commit }}^{commit}" || git log --format=%H -F --grep="$HT" -1)
-            S=$(git rev-parse --verify -q "${{ inputs.susfs_commit }}^{commit}" || git log --format=%H -F --grep="$ST" -1)
-            cd "$HOME"
-            if [ -n "$H" ] && [ -n "$S" ]; then FOUND=1; break; fi
-            echo "commits not found there"
-          done << SOURCES
-          ${{ inputs.susfs_repo }} ${{ inputs.susfs_tag }}
-          https://github.com/kxshik/android_kernel_xiaomi_sm8350.git kryptonite-vili-20261106-1351
-          https://github.com/aospa-vili/kernel_xiaomi_sm8350.git lineage-24.0-bakasu
-          SOURCES
-          [ -n "$FOUND" ] || { echo "No source has both hook/SUSFS commits"; exit 1; }
-          cd "$HOME/susfs-src"
           EXC=(':(exclude)KernelSU' ':(exclude)drivers/kernelsu' ':(exclude)drivers/Makefile' ':(exclude)drivers/Kconfig' ':(exclude)arch/arm64/configs' ':(exclude).github' ':(exclude)anykernel' ':(exclude)localversion*' ':(exclude)*.md' ':(exclude).gitmodules')
           i=0
-          for C in $H $S; do
+          for C in ${{ inputs.hooks_commit }} ${{ inputs.susfs_commit }}; do
             i=$((i+1))
-            git log -1 --format="== %h: %s" "$C"
-            git diff "$C^" "$C" -- . "${EXC[@]}" > "$HOME/patches/0$i-$C.patch"
-            git diff --stat "$C^" "$C" -- . "${EXC[@]}" > "$HOME/patches/0$i-$C.stat"
-            echo "files in patch: $(grep -c '^diff --git' $HOME/patches/0$i-$C.patch)"
-            tail -45 "$HOME/patches/0$i-$C.stat"
+            OUT="$HOME/patches/0$i-$C.patch"
+            SAVED="$GITHUB_WORKSPACE/op9-patches/0$i-$C.patch"
+            if [ -s "$SAVED" ]; then
+              echo "using saved copy from this repo: $SAVED"
+              cp "$SAVED" "$OUT"
+            else
+              # the deleted tree was a fork, so its commits may still be served by the parent repos
+              for R in AOSP-for-vili/android_kernel_xiaomi_sm8350 LineageOS/android_kernel_qcom_sm8350; do
+                echo "trying $C via $R"
+                curl -fsSL --retry 3 -o /tmp/raw.diff "https://github.com/$R/commit/$C.diff" || continue
+                # drop the same paths that EXC drops
+                python3 - "$OUT" << 'PYEOF'
+          import re, sys
+          skip = re.compile(r'diff --git a/(KernelSU|drivers/kernelsu|drivers/Makefile|drivers/Kconfig|arch/arm64/configs|\.github|anykernel|localversion|\.gitmodules|\S*\.md )')
+          parts = re.split(r'(?m)^(?=diff --git )', open('/tmp/raw.diff', errors='surrogateescape').read())
+          keep = [x for x in parts if x.startswith('diff --git ') and not skip.match(x)]
+          open(sys.argv[1], 'w', errors='surrogateescape').write(''.join(keep))
+          PYEOF
+                break
+              done
+            fi
+            [ -s "$OUT" ] || { echo "Could not get commit $C. Add 0$i-$C.patch to the op9-patches/ folder of this repo."; exit 1; }
+            echo "files in patch $i: $(grep -c '^diff --git' "$OUT")"
           done
 
           # SUSFS v2.4.0: second donor tree that already has it on the same SoC (SM8350, Linux 5.4)
